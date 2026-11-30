@@ -1,5 +1,7 @@
 # Pure Incremental Data Ingestion Using Watermark (Azure Databricks + Unity Catalog)
 
+![Architecture: Sources to Databricks to ADLS Gen2](assets/architecture.jpg)
+
 A production-grade, multi-source **pure incremental Bronze Data Lakehouse** running on **Azure Databricks Serverless compute**, governed by **Unity Catalog**, and persisted to **Azure Data Lake Storage (ADLS) Gen2** as Delta Lake tables using high-watermark tracking.
 
 ---
