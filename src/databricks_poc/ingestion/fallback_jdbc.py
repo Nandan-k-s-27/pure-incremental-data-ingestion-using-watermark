@@ -59,6 +59,6 @@ def ingest_incremental_via_uc_connection(
         .option("dbtable", f"({query}) AS src")
         .load()
     )
-    diff_and_classify(spark, source_system, source_table, df.schema)
+    schema_change = diff_and_classify(spark, source_system, source_table, df.schema)
     new_wm = df.agg(spark_max(col(watermark_col))).collect()[0][0]
-    return df, new_wm
+    return df, new_wm, schema_change

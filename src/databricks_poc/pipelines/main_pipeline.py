@@ -393,6 +393,11 @@ def _write_bronze_incremental(
         _ensure_bronze_table_registered(spark, bronze_table, location)
         return
 
+    if not merge_key:
+        raise ValueError(
+            f"merge_key is required for incremental Bronze MERGE on {source_system}.{source_table}"
+        )
+
     staged.createOrReplaceTempView("_stage_incremental")
 
     # merge_key may be a single column ("CustomerID") or a comma-separated
@@ -477,7 +482,11 @@ def run(
     error_message = None
 
     try:
-        # 0. Resolve source connection.
+        # 0. Resolve source connection & validate incremental parameters.
+        if not watermark_col:
+            raise ValueError(
+                f"watermark_col is required for incremental ingestion of {source_system}.{source_table}"
+            )
         # Raises ValueError if source_system is unknown/inactive — caught
         # by the except Exception block below like any other failure, so
         # it's logged to pipeline_log and alerted the same way a bad
