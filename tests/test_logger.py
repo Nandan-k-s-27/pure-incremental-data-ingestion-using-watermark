@@ -24,7 +24,6 @@ def test_log_run_casts_run_id_to_bigint():
         mock_spark,
         source_system="AdventureWorksLT",
         source_table="SalesLT.Address",
-        load_type="incremental",
         batch_id="batch-123",
         run_id="202609070246",
         status="SUCCESS",

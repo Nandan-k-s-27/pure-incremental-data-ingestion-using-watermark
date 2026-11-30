@@ -37,7 +37,6 @@ def log_run(
     spark: SparkSession,
     source_system: str,
     source_table: str,
-    load_type: str,
     batch_id: str,
     run_id: str,
     status: str,
@@ -47,7 +46,7 @@ def log_run(
     """Append one row to control.pipeline_log.
 
     Parameters mirror the pipeline_log DDL exactly: source_system (NEW),
-    source_table, load_type, batch_id, run_id, status, rows_loaded,
+    source_table, batch_id, run_id, status, rows_loaded,
     error_message, run_ts (set server-side via current_timestamp()).
 
     CHANGED (v10.10): run_id is still accepted as a str (see module
@@ -59,7 +58,6 @@ def log_run(
     """
     safe_system = source_system.replace("'", "''")
     safe_table = source_table.replace("'", "''")
-    safe_load_type = load_type.replace("'", "''")
     safe_batch_id = batch_id.replace("'", "''")
     safe_run_id = run_id.replace("'", "''")
     safe_status = status.replace("'", "''")
@@ -70,11 +68,10 @@ def log_run(
     spark.sql(
         f"""
         INSERT INTO {CONFIG['log_table']}
-            (source_system, source_table, load_type, batch_id, run_id, status, rows_loaded, error_message, run_ts)
+            (source_system, source_table, batch_id, run_id, status, rows_loaded, error_message, run_ts)
         VALUES (
             '{safe_system}',
             '{safe_table}',
-            '{safe_load_type}',
             '{safe_batch_id}',
             CAST('{safe_run_id}' AS BIGINT),
             '{safe_status}',

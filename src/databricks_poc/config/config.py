@@ -108,8 +108,7 @@ CONFIG.update(
         "col_ingestion_date": "_ingestion_date_",
         "col_pipeline_run_date": "_pipeline_run_date_",
         "bronze_partition_column": "_ingestion_date_",  # CHANGED: was "ingestion_date"
-        # 336h = 14 days. Tied to the weekly (Saturday full-load) pipeline
-        # cadence rather than Delta's 7-day default. See Guidebook 17.2 —
+        # 336h = 14 days retention window rather than Delta's 7-day default. See Guidebook 17.2 —
         # this value alone does NOT configure retention; it must also be
         # applied via ALTER TABLE ... delta.deletedFileRetentionDuration
         # and an actual scheduled VACUUM job (see jobs/vacuum_job.py).

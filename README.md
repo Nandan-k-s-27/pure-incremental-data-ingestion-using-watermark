@@ -1,6 +1,6 @@
-# Azure Databricks Data Warehouse (Serverless + Unity Catalog)
+# Pure Incremental Data Ingestion Using Watermark (Azure Databricks + Unity Catalog)
 
-A production-grade, multi-source **Bronze Data Lakehouse** running on **Azure Databricks Serverless compute**, governed by **Unity Catalog**, and persisted to **Azure Data Lake Storage (ADLS) Gen2** as Delta Lake tables.
+A production-grade, multi-source **pure incremental Bronze Data Lakehouse** running on **Azure Databricks Serverless compute**, governed by **Unity Catalog**, and persisted to **Azure Data Lake Storage (ADLS) Gen2** as Delta Lake tables using high-watermark tracking.
 
 ---
 
@@ -37,7 +37,7 @@ flowchart TB
     end
 
     subgraph Orchestration["Orchestrator"]
-        ADF["Azure Data Factory (ADF)<br/>• Weekday: Incremental<br/>• Saturday: Full Load"]
+        ADF["Azure Data Factory (ADF)<br/>• Scheduled Incremental Ingestion"]
     end
 
     subgraph Compute["Databricks Serverless Compute (Job Cluster)"]
@@ -87,7 +87,7 @@ flowchart TD
     Start(["ADF Triggers Table Task"]) --> MintID["Generate Unique Batch ID<br/>&lt;source_system&gt;_&lt;table&gt;_&lt;ts&gt;_&lt;uuid&gt;"]
     
     MintID --> LookupSource["Lookup Connection Info<br/>(control.source_registry)"]
-    LookupSource --> Ingest["Ingest Source Data<br/>• Incremental: WHERE col &gt; watermark<br/>• Full: Read whole table"]
+    LookupSource --> Ingest["Ingest Incremental Source Data<br/>WHERE col &gt; watermark"]
     
     Ingest --> FetchMeta["Query Catalog Metadata<br/>(INFORMATION_SCHEMA.COLUMNS)"]
     FetchMeta --> SchemaDrift{"Schema Drift Check<br/>vs Active Baseline"}
@@ -237,8 +237,7 @@ databricks-poc/
 │       ├── ingestion/
 │       │   ├── reader_factory.py   # Multi-source dispatcher (Azure SQL, PG, MySQL, Mongo) + metadata
 │       │   ├── ingest_incremental.py# Watermark-filtered ingestion with SQL injection protection
-│       │   ├── ingest_full.py      # Full table ingestion
-│       │   └── fallback_jdbc.py    # Fallback reader using Unity Catalog Connection
+│       │   └── fallback_jdbc.py    # Fallback incremental reader using Unity Catalog Connection
 │       ├── jobs/
 │       │   └── vacuum_job.py       # Off-peak 14-day retention vacuum sweep
 │       ├── pipelines/
@@ -271,7 +270,7 @@ All tables are located in Unity Catalog under `datawarehouse_poc` in external De
 | Catalog & Table Name | Layer | Primary Role |
 | :--- | :--- | :--- |
 | **`datawarehouse_poc.control.source_registry`** | Control | Stores registered source connections, database types, Key Vault secret names, and ports. |
-| **`datawarehouse_poc.control.table_registry`** | Control | Master list of tables to ingest, load types (`incremental` / `full`), watermark columns, merge keys, and active flags. |
+| **`datawarehouse_poc.control.table_registry`** | Control | Master list of tables to ingest incrementally, watermark columns, merge keys, and active flags. |
 | **`datawarehouse_poc.control.watermark`** | Control | High-watermark timestamps per `(source_system, source_table)`. Sentinel is `1900-01-01T00:00:00`. |
 | **`datawarehouse_poc.control.table_schema_registry`** | Control | Historical and active schema baselines, change categories, affected columns, and approval statuses. |
 | **`datawarehouse_poc.control.pipeline_log`** | Control | Execution audit logs: `run_id`, `batch_id`, table name, status (`SUCCESS`/`FAILED`), rows loaded, and error stack traces. |
@@ -290,8 +289,8 @@ To set up your local development environment:
 
 ```bash
 # Clone repository
-git clone https://github.com/Nandan-k-s-27/incremental-and-full-load-data-ingestion-using-watermark.git
-cd incremental-and-full-load-data-ingestion-using-watermark
+git clone https://github.com/Nandan-k-s-27/pure-incremental-data-ingestion-using-watermark.git
+cd pure-incremental-data-ingestion-using-watermark
 
 # Create and activate Python 3.10+ virtual environment
 python -m venv .venv
@@ -332,9 +331,9 @@ Add the table into `control.table_registry`:
 
 ```sql
 INSERT INTO datawarehouse_poc.control.table_registry
-    (source_system, source_table, watermark_col, load_type, merge_key, is_active, sla_minutes, notes)
+    (source_system, source_table, watermark_col, merge_key, is_active, sla_minutes, notes)
 VALUES
-    ('Operations_PG', 'public.orders', 'updated_at', 'incremental', 'order_id', true, 30, 'Production Orders');
+    ('Operations_PG', 'public.orders', 'updated_at', 'order_id', true, 30, 'Production Orders');
 ```
 
 The next scheduled ADF run will automatically pick up this table, create its Bronze Delta table (`orders_Operations_PG`), initialize its schema baseline, and manage its watermark!
@@ -375,7 +374,7 @@ VALUES
 
 Row `rule_type`s: `EQ`, `IN` (comma-separated `rule_value`), `BETWEEN` (`min_value`/`max_value`, or `'low,high'` in `rule_value` for dates/strings), plus free-text `SQL` / `MONGO_JSON`. Disable a rule with `is_active = false`.
 
-**Caveat:** changing a row filter does not back-fill. Incremental loads never re-read rows the watermark has passed, and rows already in Bronze that stop matching are not removed. After changing a filter, run a full load (Saturday trigger or manually).
+**Caveat:** changing a row filter does not back-fill. Incremental loads never re-read rows the watermark has passed, and rows already in Bronze that stop matching are not removed. After changing a filter, reset the table's watermark in `control.watermark` if historical re-ingestion is required.
 
 ---
 
@@ -428,7 +427,6 @@ main_pipeline.run(
     spark=spark,
     source_system="AdventureWorksLT",
     source_table="SalesLT.Customer",
-    load_type="incremental",
     merge_key="CustomerID",
     watermark_col="ModifiedDate",
     run_id="202609081200",      # 12-digit numeric run_id format

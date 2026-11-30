@@ -15,7 +15,7 @@ every place that previously keyed on source_table alone.
 
 v10.3 (CHANGED): additive schema-drift notifications now actually fire.
 
-Root cause of the gap: ingest_incremental()/ingest_full() called
+Root cause of the gap: ingest_incremental() called
 diff_and_classify() but discarded its return value entirely. The
 'breaking' case still notified correctly because it raises
 SchemaChangeError, which run()'s except block already caught and
@@ -23,7 +23,7 @@ passed to _notify(). The 'additive' case has no equivalent control-flow
 signal -- it returns normally -- so nothing ever told main_pipeline.py
 a notification was needed.
 
-Fix: ingest_incremental()/ingest_full() now return a 3rd value,
+Fix: ingest_incremental() now returns a 3rd value,
 `schema_change = (change_type, details)`, which run() unpacks and
 checks. Both the additive and breaking paths now build their webhook
 message with the same shared formatter,
@@ -82,8 +82,8 @@ module docstring for the full rationale.
 v10.1: Bronze writes no longer use saveAsTable(). Serverless compute
 blocks the PERSIST TABLE command class that saveAsTable() triggers
 internally (ServerlessGCEdgeCheck.checkBlockCacheCommand), regardless of
-whether an explicit LOCATION/path option is supplied. Both the full-load
-and incremental-first-load writers now:
+whether an explicit LOCATION/path option is supplied. The
+incremental-first-load writer now:
   1. Write Delta files directly via a path-based .save(location) call
      (pure storage write, no catalog interaction, not subject to the
      PERSIST TABLE guard).
@@ -98,7 +98,7 @@ unchanged: ingest -> DQ -> write -> update_watermark -> log_run.
 MULTI-SOURCE: main() also accepts a source_system job parameter. run()
 resolves it to a source_registry row once, via
 reader_factory.get_source_row(), and passes that row through to
-ingest_incremental()/ingest_full(), which use it (via
+ingest_incremental(), which uses it (via
 reader_factory.get_reader()) to connect to the correct source instead
 of the single-source CONFIG keys. Nothing else in the five-step
 sequence changes.
@@ -112,11 +112,9 @@ Bronze write semantics:
   - incremental: watermark-filtered read -> DQ split -> MERGE upsert into
     Bronze on merge_key. ingestion_date is set only on INSERT (immutable
     partition column); pipeline_run_date and batch_id are refreshed on
-    every touched row (INSERT or UPDATE).
-  - full: full table read -> DQ split -> Bronze Delta overwrite (Guidebook
-    17.2: overwrite-with-time-boxed-recovery via Delta time travel, 14-day
-    window = CONFIG["vacuum_retention_hours"]) -> watermark reset to the
-    max value observed in this run.
+    every touched row (INSERT or UPDATE). On first load (when the Bronze
+    table does not exist yet), Delta files are written directly and
+    registered in Unity Catalog.
   - failed rows never enter Bronze: they are routed to bronze.quarantine
     (utils/dq_checks.write_quarantine) and are excluded from the
     watermark value passed to update_watermark(), so a fixed source row
@@ -143,7 +141,6 @@ from pyspark.sql import functions as F
 from databricks_poc.config.config import CONFIG
 from databricks_poc.config.auth import get_webhook_url, get_secret
 from databricks_poc.ingestion.ingest_incremental import ingest_incremental
-from databricks_poc.ingestion.ingest_full import ingest_full
 from databricks_poc.ingestion.reader_factory import get_source_row  # multi-source lookup
 from databricks_poc.utils.batch_id import generate_batch_id
 from databricks_poc.utils.check_constraints import (  # check-constraint feature (v2: quarantine-and-continue)
@@ -377,11 +374,10 @@ def _write_bronze_incremental(
     )
 
     # First-load branch: if this is the first time this table is ever
-    # loaded (e.g. a new table added to table_registry with
-    # load_type='incremental' and no prior full load), the table won't
+    # loaded (e.g. a new table added to table_registry), the table won't
     # exist yet and MERGE INTO would fail. Create it explicitly as an
-    # external table with LOCATION (no managed tables), partitioned the
-    # same way _write_bronze_full does, then return early since the
+    # external table with LOCATION (no managed tables), partitioned by
+    # CONFIG["bronze_partition_column"], then return early since the
     # staged data IS the initial load.
     if not spark.catalog.tableExists(bronze_table):
         location = bronze_location(source_system, source_table)
@@ -444,43 +440,9 @@ def _write_bronze_incremental(
     )
 
 
-def _write_bronze_full(
-    spark: SparkSession,
-    clean_df,
-    source_system: str,
-    source_table: str,
-    batch_id: str,
-) -> None:
-    # CHANGED (multi-source naming fix): bronze_table/location now come
-    # from utils.naming, keyed on (source_system, source_table).
-    bronze_table = bronze_table_name(source_system, source_table)
-    location = bronze_location(source_system, source_table)
-
-    # Path-based .save() instead of .saveAsTable(). saveAsTable()'s
-    # PERSIST TABLE command class is blocked on serverless
-    # (ServerlessGCEdgeCheck.checkBlockCacheCommand) regardless of the
-    # LOCATION/path option — confirmed via live NOT_SUPPORTED_WITH_SERVERLESS
-    # failure even after adding .option("path", location). This writes/
-    # overwrites the Delta files directly; catalog registration is a
-    # separate, metadata-only step below.
-    (
-        clean_df.withColumn(CONFIG["col_ingestion_date"], F.current_date())  # CHANGED
-        .withColumn(CONFIG["col_pipeline_run_date"], F.current_date())  # CHANGED
-        .withColumn(CONFIG["col_batch_id"], F.lit(batch_id))  # CHANGED
-        .write.format("delta")
-        .mode("overwrite")
-        .option("overwriteSchema", "true")
-        .partitionBy(CONFIG["bronze_partition_column"])
-        .save(location)
-    )
-
-    _ensure_bronze_table_registered(spark, bronze_table, location)
-
-
 def run(
     spark: SparkSession,
     source_table: str,
-    load_type: str,
     merge_key: str | None,
     watermark_col: str,
     run_id: str,
@@ -523,16 +485,11 @@ def run(
         source_row = get_source_row(spark, source_system)
 
         # 1. Ingest
-        # ingest_incremental()/ingest_full() return 3 values --
+        # ingest_incremental() returns 3 values --
         # (dataframe, new_watermark, schema_change) -- and internally
         # resolve source_system from source_row to key their own
-        # watermark/schema-registry calls (see those modules).
-        if load_type == "incremental":
-            df, new_wm, schema_change = ingest_incremental(spark, source_row, source_table, watermark_col)
-        elif load_type == "full":
-            df, new_wm, schema_change = ingest_full(spark, source_row, source_table, watermark_col)
-        else:
-            raise ValueError(f"Unknown load_type '{load_type}' for {source_system}.{source_table}")
+        # watermark/schema-registry calls (see ingest_incremental.py).
+        df, new_wm, schema_change = ingest_incremental(spark, source_row, source_table, watermark_col)
 
         # Additive schema drift is recorded, not sent immediately --
         # folded into the end-of-run summary.
@@ -639,13 +596,10 @@ def run(
 
         # 3. Write to Bronze
         if rows_loaded > 0:
-            if load_type == "incremental":
-                _write_bronze_incremental(spark, clean_df, source_system, source_table, merge_key, batch_id)
-            else:
-                _write_bronze_full(spark, clean_df, source_system, source_table, batch_id)
+            _write_bronze_incremental(spark, clean_df, source_system, source_table, merge_key, batch_id)
 
         # 4. Update watermark
-        # IMPORTANT: new_wm from ingest_* reflects the max watermark_col
+        # IMPORTANT: new_wm from ingest_incremental reflects the max watermark_col
         # value across ALL rows read (clean + failed). To avoid advancing
         # the watermark past a quarantined row, recompute the max over
         # clean_df only when any rows were quarantined this run.
@@ -654,7 +608,7 @@ def run(
         elif quarantined_count and rows_loaded == 0:
             new_wm = None  # nothing clean to advance past; leave watermark untouched
 
-        update_watermark(spark, source_system, source_table, new_wm, load_type)
+        update_watermark(spark, source_system, source_table, new_wm)
 
     except SchemaChangeError as exc:
         status = "FAILED"
@@ -701,7 +655,6 @@ def run(
             spark,
             source_system,
             source_table,
-            load_type,
             batch_id,
             run_id,
             status,
@@ -743,7 +696,6 @@ def get_param(name: str, default: str | None = None) -> str:
 def main() -> None:
     run_id = get_param("run_id")
     source_table = get_param("source_table")
-    load_type = get_param("load_type")
     merge_key = get_param("merge_key", default="")
     watermark_col = get_param("watermark_col", default="")
     # How many active tables are in this run, so this table's job can
@@ -759,7 +711,6 @@ def main() -> None:
     run(
         spark,
         source_table=source_table,
-        load_type=load_type,
         merge_key=merge_key or None,
         watermark_col=watermark_col,
         run_id=run_id,

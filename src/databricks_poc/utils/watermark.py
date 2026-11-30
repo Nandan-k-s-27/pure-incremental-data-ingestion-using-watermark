@@ -20,7 +20,7 @@ Schema of control.watermark (v-multi-source):
                                          -- as the filter literal on the
                                          -- next incremental read
         updated_at    TIMESTAMP,        -- when this row was last written
-        updated_by    STRING            -- 'incremental' | 'full'
+        updated_by    STRING            -- 'incremental'
     ) USING DELTA
     LOCATION 'abfss://control@<your-storage-account>.dfs.core.windows.net/watermark';
 
@@ -34,10 +34,9 @@ Behavioral contract (unchanged from prior versions, now scoped per
 source_system as well as source_table):
   - get_watermark() returns a sentinel low value ("1900-01-01T00:00:00")
     for a table with no prior watermark row, so the very first
-    incremental run for a newly-registered table pulls its full history.
-  - update_watermark() is called for BOTH incremental and full loads
-    (full loads reset the watermark to the max value observed in that
-    full read).
+    incremental run for a newly-registered table pulls its initial history.
+  - update_watermark() is called after a successful incremental write to
+    Bronze.
   - update_watermark() must only be called with the max watermark value
     among rows that passed DQ and were written to Bronze -- never advance
     past a DQ-quarantined row, or a later-fixed source row with the same
@@ -82,14 +81,13 @@ def update_watermark(
     source_system: str,
     source_table: str,
     new_watermark,
-    load_type: str,
 ) -> None:
     """Upsert the watermark row for the (source_system, source_table)
     pair.
 
-    Called after a successful write to Bronze for BOTH incremental and
-    full loads. `new_watermark` must be the max value observed among rows
-    that actually passed DQ and were committed -- see module docstring.
+    Called after a successful incremental write to Bronze. `new_watermark`
+    must be the max value observed among rows that actually passed DQ and
+    were committed -- see module docstring.
 
     CHANGED: `source_system` is now a required parameter, included in
     both the MERGE's join condition and the inserted/updated row.
@@ -102,7 +100,6 @@ def update_watermark(
     safe_system = source_system.replace("'", "''")
     safe_table = source_table.replace("'", "''")
     safe_wm = str(new_watermark).replace("'", "''")
-    safe_load_type = load_type.replace("'", "''")
 
     spark.sql(
         f"""
@@ -113,7 +110,7 @@ def update_watermark(
                 '{safe_table}'     AS source_table,
                 '{safe_wm}'        AS last_watermark,
                 current_timestamp() AS updated_at,
-                '{safe_load_type}'  AS updated_by
+                'incremental'      AS updated_by
         ) AS src
         ON tgt.source_system = src.source_system
            AND tgt.source_table = src.source_table

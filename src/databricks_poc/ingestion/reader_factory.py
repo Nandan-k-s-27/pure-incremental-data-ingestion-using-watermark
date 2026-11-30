@@ -1,7 +1,7 @@
 """
 databricks_poc/ingestion/reader_factory.py
 
-Builds source connections for ingest_incremental.py / ingest_full.py,
+Builds source connections for ingest_incremental.py,
 dispatching on source_registry.source_type.
 
 Two different calling shapes, by design:
@@ -365,8 +365,7 @@ def get_mysql_dataframe(
     extra_where (NEW, row-filter feature): a raw SQL boolean expression
     -- e.g. "log_status = 'FAILED'" -- sourced from
     control.ingestion_rules (rule_scope='ROW') via utils/row_filters.get_row_filter(), ANDed
-    onto the watermark predicate (incremental) or used as the sole
-    WHERE clause (full load, watermark_col/safe_wm both None). Unlike
+    onto the watermark predicate (incremental). Unlike
     safe_wm, this is admin-controlled config text, not data, so it is
     interpolated directly (same trust boundary as source_table itself,
     which is already interpolated raw above).

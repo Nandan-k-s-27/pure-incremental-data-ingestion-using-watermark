@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS datawarehouse_poc.control.watermark (
     source_table    STRING NOT NULL,  -- e.g. 'SalesLT.Customer'
     last_watermark  STRING,
     updated_at      TIMESTAMP,
-    updated_by      STRING            -- 'incremental' | 'full'
+    updated_by      STRING            -- 'incremental'
 ) USING DELTA
 LOCATION 'abfss://control@<your-storage-account>.dfs.core.windows.net/watermark';
 
@@ -61,7 +61,6 @@ CREATE TABLE IF NOT EXISTS datawarehouse_poc.control.pipeline_log (
     registry_id    BIGINT,   -- FK to table_registry.registry_id
     source_system  STRING,
     source_table   STRING,
-    load_type      STRING,
     batch_id       STRING,   -- per-table, per-run identifier
     run_id         BIGINT,   -- v10.10: yyyyMMddHHmm (minute-precision, no suffix)
     status         STRING,
@@ -135,8 +134,7 @@ CREATE TABLE IF NOT EXISTS datawarehouse_poc.control.table_registry (
     registry_id       BIGINT GENERATED ALWAYS AS IDENTITY,
     source_system     STRING NOT NULL,   -- e.g. 'AdventureWorksLT', 'WWI_Src2'
     source_table      STRING NOT NULL,   -- e.g. 'SalesLT.Customer'
-    watermark_col     STRING,            -- e.g. 'ModifiedDate'; NULL for full-only tables
-    load_type         STRING NOT NULL,   -- 'incremental' | 'full'
+    watermark_col     STRING NOT NULL,   -- e.g. 'ModifiedDate'
     merge_key         STRING,            -- primary/business key for downstream merges
     is_active         BOOLEAN NOT NULL,
     sla_minutes       INT,
@@ -271,8 +269,8 @@ LOCATION 'abfss://bronze@<your-storage-account>.dfs.core.windows.net/quarantine'
 -- Bronze table pattern
 -- (One per active source table; created by the pipeline's first successful
 -- write via saveAsTable.  Actual column lists are source-schema-dependent
--- and are not hardcoded here -- see ingestion/ingest_incremental.py /
--- ingest_full.py, which write via saveAsTable with partitionBy(_ingestion_date_).)
+-- and are not hardcoded here -- see ingestion/ingest_incremental.py
+-- and pipelines/main_pipeline.py, which write with partitionBy(_ingestion_date_).)
 -- ============================================================================
 -- Example shape for SalesLT.Customer (table name includes source_system prefix
 -- after the multi-source naming fix in utils/naming.py):
@@ -314,22 +312,22 @@ VALUES
 -- Seed data -- control.table_registry
 -- ============================================================================
 INSERT INTO datawarehouse_poc.control.table_registry
-    (source_system, source_table, watermark_col, load_type, merge_key, is_active, sla_minutes, notes)
+    (source_system, source_table, watermark_col, merge_key, is_active, sla_minutes, notes)
 VALUES
     -- AdventureWorksLT tables
-    ('AdventureWorksLT', 'SalesLT.Customer',         'ModifiedDate', 'incremental', 'CustomerID',         true, 30, NULL),
-    ('AdventureWorksLT', 'SalesLT.Product',          'ModifiedDate', 'incremental', 'ProductID',          true, 30, NULL),
-    ('AdventureWorksLT', 'SalesLT.ProductCategory',  'ModifiedDate', 'incremental', 'ProductCategoryID',  true, 15, NULL),
-    ('AdventureWorksLT', 'SalesLT.SalesOrderHeader', 'ModifiedDate', 'incremental', 'SalesOrderID',       true, 30, NULL),
-    ('AdventureWorksLT', 'SalesLT.SalesOrderDetail', 'ModifiedDate', 'incremental', 'SalesOrderDetailID', true, 30, NULL),
-    ('AdventureWorksLT', 'SalesLT.Address',          'ModifiedDate', 'incremental', 'AddressID',          true, 15, NULL),
-    ('AdventureWorksLT', 'SalesLT.CustomerAddress',  'ModifiedDate', 'incremental', 'CustomerID',         true, 15, NULL),
+    ('AdventureWorksLT', 'SalesLT.Customer',         'ModifiedDate', 'CustomerID',         true, 30, NULL),
+    ('AdventureWorksLT', 'SalesLT.Product',          'ModifiedDate', 'ProductID',          true, 30, NULL),
+    ('AdventureWorksLT', 'SalesLT.ProductCategory',  'ModifiedDate', 'ProductCategoryID',  true, 15, NULL),
+    ('AdventureWorksLT', 'SalesLT.SalesOrderHeader', 'ModifiedDate', 'SalesOrderID',       true, 30, NULL),
+    ('AdventureWorksLT', 'SalesLT.SalesOrderDetail', 'ModifiedDate', 'SalesOrderDetailID', true, 30, NULL),
+    ('AdventureWorksLT', 'SalesLT.Address',          'ModifiedDate', 'AddressID',          true, 15, NULL),
+    ('AdventureWorksLT', 'SalesLT.CustomerAddress',  'ModifiedDate', 'CustomerID',         true, 15, NULL),
     -- WWI_Src2 tables
-    ('WWI_Src2', 'Warehouse.WWI_StockItems', 'ModifiedDate', 'incremental', 'StockItemID', true, 15, NULL),
-    ('WWI_Src2', 'Sales.WWI_Customers',      'ModifiedDate', 'incremental', 'CustomerID',  true, 15, NULL),
-    ('WWI_Src2', 'Sales.WWI_Orders',         'ModifiedDate', 'incremental', 'OrderID',     true, 30, NULL),
-    ('WWI_Src2', 'Sales.WWI_OrderLines',     'ModifiedDate', 'incremental', 'OrderLineID', true, 30, NULL),
-    ('WWI_Src2', 'Sales.WWI_Invoices',       'ModifiedDate', 'incremental', 'InvoiceID',   true, 30, NULL);
+    ('WWI_Src2', 'Warehouse.WWI_StockItems', 'ModifiedDate', 'StockItemID', true, 15, NULL),
+    ('WWI_Src2', 'Sales.WWI_Customers',      'ModifiedDate', 'CustomerID',  true, 15, NULL),
+    ('WWI_Src2', 'Sales.WWI_Orders',         'ModifiedDate', 'OrderID',     true, 30, NULL),
+    ('WWI_Src2', 'Sales.WWI_OrderLines',     'ModifiedDate', 'OrderLineID', true, 30, NULL),
+    ('WWI_Src2', 'Sales.WWI_Invoices',       'ModifiedDate', 'InvoiceID',   true, 30, NULL);
 
 -- ============================================================================
 -- Seed data -- control.ingestion_rules
@@ -400,6 +398,6 @@ VALUES
 ('MovieLens25M', 'azuresql', 'sql-server', 'movielens-database', 'sql-username', 'sql-password', 1433, true);
 
 INSERT INTO datawarehouse_poc.control.table_registry
-(source_table, watermark_col, load_type, merge_key, is_active, sla_minutes, source_system)
+(source_table, watermark_col, merge_key, is_active, sla_minutes, source_system)
 VALUES
-('dbo.ratings', 'ModifiedDate', 'incremental', 'userId,movieId', true, 60, 'MovieLens25M');
+('dbo.ratings', 'ModifiedDate', 'userId,movieId', true, 60, 'MovieLens25M');

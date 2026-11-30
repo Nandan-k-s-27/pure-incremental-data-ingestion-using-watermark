@@ -2,7 +2,7 @@
 ingestion/fallback_jdbc.py
 ===========================
 Documented fallback #1 (v10.0, Section 6.4) — NOT used by the default
-reader path (ingest_incremental.py / ingest_full.py). Kept so this code
+reader path (ingest_incremental.py). Kept so this code
 can be dropped in without a CONFIG redesign if the GA "sqlserver"
 connector is ever ruled out by a future org policy.
 
@@ -35,23 +35,28 @@ from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, max as spark_max
 
 from databricks_poc.utils.schema_registry import diff_and_classify
+from databricks_poc.utils.watermark import get_watermark
+from databricks_poc.ingestion.ingest_incremental import _safe_watermark_literal
 from databricks_poc.config.config import CONFIG
 
 
-def ingest_full_via_uc_connection(
+def ingest_incremental_via_uc_connection(
     spark: SparkSession, source_system: str, source_table: str, watermark_col: str
 ):
-    """Fallback full-load reader using the Preview JDBC UC Connection
+    """Fallback incremental reader using the Preview JDBC UC Connection
     object instead of the GA sqlserver connector. Not exercised by the
     default pipeline; provided for documented-fallback completeness.
 
-    CHANGED: takes `source_system` (matching the active ingest_full.py
-    signature) so diff_and_classify()'s schema-drift baseline stays
-    scoped per-source if this fallback is ever activated."""
+    Takes `source_system` so watermark lookups and diff_and_classify()'s
+    schema-drift baseline stay scoped per-source if this fallback is ever
+    activated."""
+    last_wm = get_watermark(spark, source_system, source_table)
+    safe_wm = _safe_watermark_literal(last_wm)
+    query = f"SELECT * FROM {source_table} WHERE {watermark_col} > '{safe_wm}'"
     df = (
         spark.read.format("jdbc")
         .option("databricks.connection", CONFIG["uc_connection_name"])
-        .option("dbtable", source_table)
+        .option("dbtable", f"({query}) AS src")
         .load()
     )
     diff_and_classify(spark, source_system, source_table, df.schema)

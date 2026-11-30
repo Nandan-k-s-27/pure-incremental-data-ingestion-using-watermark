@@ -17,8 +17,8 @@
 # COMMAND ----------
 
 dbutils.widgets.text("run_id", "", "Run ID (leave blank to auto-generate)")
+dbutils.widgets.text("source_system", "AdventureWorksLT", "Source system")
 dbutils.widgets.text("source_table", "SalesLT.Customer", "Source table")
-dbutils.widgets.dropdown("load_type", "incremental", ["incremental", "full"], "Load type")
 dbutils.widgets.text("merge_key", "CustomerID", "Merge key")
 dbutils.widgets.text("watermark_col", "ModifiedDate", "Watermark column")
 
@@ -43,8 +43,8 @@ def _default_run_id() -> str:
     return datetime.now(TZ).strftime("%Y%m%d%H%M")
 
 run_id = dbutils.widgets.get("run_id") or _default_run_id()
+source_system = dbutils.widgets.get("source_system")
 source_table = dbutils.widgets.get("source_table")
-load_type = dbutils.widgets.get("load_type")
 merge_key = dbutils.widgets.get("merge_key") or None
 watermark_col = dbutils.widgets.get("watermark_col")
 
@@ -53,10 +53,11 @@ spark = SparkSession.builder.getOrCreate()
 main_pipeline.run(
     spark,
     source_table=source_table,
-    load_type=load_type,
     merge_key=merge_key,
     watermark_col=watermark_col,
     run_id=run_id,
+    active_table_count=1,
+    source_system=source_system,
 )
 
-print(f"Completed run_id={run_id} for {source_table} ({load_type}). Check control.pipeline_log.")
+print(f"Completed run_id={run_id} for {source_system}.{source_table} (incremental). Check control.pipeline_log.")
